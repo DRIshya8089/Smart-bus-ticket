@@ -1,0 +1,144 @@
+#include <WiFi.h>
+#include <Wire.h>
+#include <LCD_I2C.h>
+#include <SPI.h>
+#include <MFRC522.h>
+#include <HTTPClient.h>
+#include <ThingSpeak.h>
+
+#define SS_PIN 14
+#define RST_PIN 5
+#define BUTTON_PIN 25
+
+const char* ssid = "iot";
+const char* password = "123456789";
+
+const char* apiReadURL = "https://api.thingspeak.com/channels/3014626/fields/1/last.txt?api_key=LZXBOPLEA2XI5K18";
+const char* apiWriteURL = "https://api.thingspeak.com/update?api_key=NL07MDEDRS1S3UGO";
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+LCD_I2C lcd(0x27, 16, 2);
+
+bool sessionActive = false;
+String currentUID = "43 14 D3 F8";
+int stopCount = 0;
+int buttonState = HIGH;
+int lastButtonState = HIGH;
+int value;
+WiFiClient client;
+
+void setup() {
+  Serial.begin(115200);
+  SPI.begin();
+  rfid.PCD_Init();
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  lcd.begin();
+  lcd.backlight();
+  WiFi.begin(ssid, password);
+  lcd.setCursor(0, 0);
+  lcd.print("Connecting WiFi");
+  ThingSpeak.begin(client);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  lcd.clear();
+  lcd.print("WiFi Connected");
+  delay(1000);
+  lcd.clear();
+}
+
+void loop() {
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
+    if (sessionActive) {
+      checkButton();  // Continuously monitor button during trip
+    }
+    return;
+  }
+
+  String uid = getUID();
+  rfid.PICC_HaltA();
+
+  if (!sessionActive) {
+    sessionActive = true;
+    currentUID = uid;
+    stopCount = 0;
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Trip Started");
+    Serial.println("Trip Started for: " + uid);
+  } else if (sessionActive && uid == currentUID) {
+    // Trip End
+    int fare = (stopCount/2) * 10;
+    int balance = 1000;
+    int newBalance = balance - fare;
+
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Fare: Rs. ");
+    lcd.print(fare);
+    lcd.setCursor(0, 1);
+    lcd.print("Bal: Rs. ");
+    lcd.print(newBalance);
+
+    updateBalanceToThingSpeak(newBalance);
+    Serial.println("Trip Ended. Fare: Rs." + String(fare));
+    sessionActive = false;
+    stopCount = 0;
+    delay(3000);
+    lcd.clear();
+  }
+
+  delay(100);  // Small delay to prevent overload
+}
+
+void checkButton() {
+  static unsigned long lastDebounceTime = 0;
+  static bool lastReading = HIGH;
+  bool reading = digitalRead(BUTTON_PIN);
+//Serial.println(reading);
+  if (reading != lastReading) {
+    lastDebounceTime = millis();
+    Serial.println(".............");
+    stopCount++;
+    //delay(1000);
+  }
+
+  lastReading = reading;
+}
+
+
+String getUID() {
+  String uid = "";
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    uid += String(rfid.uid.uidByte[i], HEX);
+  }
+  return uid;
+}
+
+int getBalanceFromThingSpeak() {
+      value = ThingSpeak.readFloatField(3014626,1,"LZXBOPLEA2XI5K18");
+
+      return value;
+ 
+}
+
+void updateBalanceToThingSpeak(int balance) {
+  HTTPClient http;
+  String url = String(apiWriteURL) + "&field1=" + String(balance);
+  http.begin(url);
+  int httpCode = http.GET();
+  if (httpCode == HTTP_CODE_OK) {
+    Serial.println("Balance updated to ThingSpeak");
+  } else {
+    Serial.println("Failed to update");
+  }
+  http.end();
+}
+
+void loopWrapper() {
+  loop();
+  checkButton();
+}
